@@ -212,39 +212,6 @@ runTUI opts = mainWidget def $ initManager_ do
             . tile flex
             $ scrollableText def rawLog
           pure (booted, exited, sessionGroup)
-    backend <-
-      let expr =
-            Char8.pack $
-              unwords
-                -- TODO somehow do something cleaner than string concatenation?
-                -- at least minimise this by using `-XOverloadedStrings` and adding more specific function to backend
-                [ "Backend.runWith "
-                , "(Obelisk.Backend.ghciBackendConfig"
-                , show backendPort
-                , "(Data.Text.pack " <> show (localhost ghciBrowserPort) <> ")"
-                , "(Data.Text.pack " <> show backendReadyMarker <> ")"
-                , ")"
-                ]
-      in renderRepl
-           "Backend"
-           ( proc
-               "cabal"
-               [ "repl"
-               , "-fnative" -- as used by ob-repl etc. to stop `Setup.hs` from cross-compiling the frontend on every load
-               , "-frepl"
-               , "--enable-multi-repl"
-               , "common"
-               , "frontend"
-               , "lib:backend"
-               ]
-           )
-           (unsafeCommand expr)
-           -- TODO huh, why doesn't this work?
-           -- or the commented-out one for frontend either
-           -- I assumed it was a trailing newline or something, which was why I added `T.strip`
-           -- oh, it might be that stdout stuff arrives simultaneously with stderr and gets concat-ed
-           -- (== backendReadyMarker)
-           (backendReadyMarker `T.isInfixOf`)
     frontend <-
       renderRepl
         "Frontend"
@@ -277,8 +244,41 @@ runTUI opts = mainWidget def $ initManager_ do
         (unsafeCommand $ Char8.pack "Main.reloadMain")
         -- TODO I have an unmerged GHC patch that allows setting a hook for this
         -- in the long run, that would be nicer than string matching on the output
+        -- TODO huh, why doesn't this work?
+        -- or the commented-out one for backend either
+        -- I assumed it was a trailing newline or something, which was why I added `T.strip`
+        -- oh, it might be that stdout stuff arrives simultaneously with stderr and gets concat-ed
         -- (\t -> "Open" `T.isPrefixOf` t && "to boot ghci" `T.isSuffixOf` t)
         (\t -> ("127.0.0.1:" <> T.show ghciBrowserPort) `T.isInfixOf` t)
+    backend <-
+      let expr =
+            Char8.pack $
+              unwords
+                -- TODO somehow do something cleaner than string concatenation?
+                -- at least minimise this by using `-XOverloadedStrings` and adding more specific function to backend
+                [ "Backend.runWith "
+                , "(Obelisk.Backend.ghciBackendConfig"
+                , show backendPort
+                , "(Data.Text.pack " <> show (localhost ghciBrowserPort) <> ")"
+                , "(Data.Text.pack " <> show backendReadyMarker <> ")"
+                , ")"
+                ]
+      in renderRepl
+           "Backend"
+           ( proc
+               "cabal"
+               [ "repl"
+               , "-fnative" -- as used by ob-repl etc. to stop `Setup.hs` from cross-compiling the frontend on every load
+               , "-frepl"
+               , "--enable-multi-repl"
+               , "common"
+               , "frontend"
+               , "lib:backend"
+               ]
+           )
+           (unsafeCommand expr)
+           -- (== backendReadyMarker)
+           (backendReadyMarker `T.isInfixOf`)
     pure (frontend, backend)
 
   -- TODO we should grey everything out when backend has loaded but frontend `dyld.js` isn't there yet
