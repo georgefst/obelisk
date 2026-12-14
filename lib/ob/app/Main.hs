@@ -48,13 +48,13 @@ cliParser =
     OA.fullDesc
       -- TODO this will ultimately be a subcommand
       <> OA.progDesc "Run Obelisk frontend and backend through REPL with updates on file changes."
- where
-  parser =
-    Opts
-      <$> OA.switch
-        ( OA.long "debug"
-            <> OA.help "Show raw GHCI output"
-        )
+  where
+    parser =
+      Opts
+        <$> OA.switch
+          ( OA.long "debug"
+              <> OA.help "Show raw GHCI output"
+          )
 
 -- TODO add to CLI, and maybe just default to picking arbitrary free ones
 -- and catch when they're not available?
@@ -88,132 +88,130 @@ runTUI opts = mainWidget def $ initManager_ do
 
   -- TODO move this in to a function with a record return type?
   ((frontendBoot, frontendExit, frontendPid), (backendBoot, backendExit, backendPid)) <- do
-    let
-      renderRepl title ghciProc onLoad readyCmd = tile flex do
-        Repl raw finished started exited <- do
-          ghciWatchIgnoring
-            ( -- TODO replace this slop with something principled
-              -- tbh, whitelisting might be better than blacklisting
-              -- i.e. just specify the source paths, which ideally we can get from GHC
-              -- also, reload on asset changes
-              -- (we might want to do something clever to patch those in without a reload - see `css reload slop` stash)
-              \dir path ->
-                "static/generated" `isInfixOf` path
-                  || any
-                    (\c -> c == "dist" || "dist-" `isPrefixOf` c || ("." `isPrefixOf` c && c /= "." && c /= ".."))
-                    (splitDirectories $ makeRelative dir path)
-            )
-            -- TODO this is apparently to enable our `sigKILL` to work properly
-            -- we should investigate and, if all seems reasonable, at least make the connection more explicit
-            ghciProc{create_group = True}
-            (Just onLoad)
-            never
-            userExitRequested
-        sessionGroup <- liftIO $ getPid $ _process_handle raw
+    let renderRepl title ghciProc onLoad readyCmd = tile flex do
+          Repl raw finished started exited <- do
+            ghciWatchIgnoring
+              ( -- TODO replace this slop with something principled
+                -- tbh, whitelisting might be better than blacklisting
+                -- i.e. just specify the source paths, which ideally we can get from GHC
+                -- also, reload on asset changes
+                -- (we might want to do something clever to patch those in without a reload - see `css reload slop` stash)
+                \dir path ->
+                  "static/generated" `isInfixOf` path
+                    || any
+                      (\c -> c == "dist" || "dist-" `isPrefixOf` c || ("." `isPrefixOf` c && c /= "." && c /= ".."))
+                      (splitDirectories $ makeRelative dir path)
+              )
+              -- TODO this is apparently to enable our `sigKILL` to work properly
+              -- we should investigate and, if all seems reasonable, at least make the connection more explicit
+              ghciProc {create_group = True}
+              (Just onLoad)
+              never
+              userExitRequested
+          sessionGroup <- liftIO $ getPid $ _process_handle raw
 
-        -- TODO this seems inefficient
-        -- list handling, leaks etc.
-        -- and that we use `networkView` on this despite only the last row ever needing to be replaced
-        finishedList <- foldDyn (flip (<>)) [] $ Map.toAscList <$> finished
-        let allCommands = do
-              old <- map (\(_, c) -> (,c) if hasErrors c then Vty.brightRed else Vty.brightGreen) <$> finishedList
-              -- TODO note that `hasErrors` uses an imperfect heuristic - worth some serious testing
-              -- let errors = maybe False (hasErrors . snd) <$> command
-              new <- maybeToList . (\(_, c) -> fmap (Vty.brightYellow,) c) <$> started
-              pure $ old <> new
+          -- TODO this seems inefficient
+          -- list handling, leaks etc.
+          -- and that we use `networkView` on this despite only the last row ever needing to be replaced
+          finishedList <- foldDyn (flip (<>)) [] $ Map.toAscList <$> finished
+          let allCommands = do
+                old <- map (\(_, c) -> (,c) if hasErrors c then Vty.brightRed else Vty.brightGreen) <$> finishedList
+                -- TODO note that `hasErrors` uses an imperfect heuristic - worth some serious testing
+                -- let errors = maybe False (hasErrors . snd) <$> command
+                new <- maybeToList . (\(_, c) -> fmap (Vty.brightYellow,) c) <$> started
+                pure $ old <> new
 
-        -- TODO can we avoid accumulating this when --debug is not passed?
-        -- Claude says "it is the only record of a session's output before its first command completes"
-        -- ah, right, yeah, we use it for now, for detecting whether the session is ready
-        -- although tbh for that maybe we should stick to the stdout+stderr reads we already have elsewhere
-        -- also, keeping everything is technically a memory leak...
-        -- Claude wanted to use use a ring buffer, but tbh not a priority - GHCI isn't _that_ verbose
-        rawLog <-
-          foldDyn (flip (<>)) ""
-            . fmap T.concat
-            . mergeWith (<>)
-            $ fmap (pure @[] . T.decodeUtf8Lenient) <$> [_process_stdout raw, _process_stderr raw]
+          -- TODO can we avoid accumulating this when --debug is not passed?
+          -- Claude says "it is the only record of a session's output before its first command completes"
+          -- ah, right, yeah, we use it for now, for detecting whether the session is ready
+          -- although tbh for that maybe we should stick to the stdout+stderr reads we already have elsewhere
+          -- also, keeping everything is technically a memory leak...
+          -- Claude wanted to use use a ring buffer, but tbh not a priority - GHCI isn't _that_ verbose
+          rawLog <-
+            foldDyn (flip (<>)) ""
+              . fmap T.concat
+              . mergeWith (<>)
+              $ fmap (pure @[] . T.decodeUtf8Lenient) <$> [_process_stdout raw, _process_stderr raw]
 
-        booted <- firstTrue $ fmap (readyCmd . T.strip) rawLog
+          booted <- firstTrue $ fmap (readyCmd . T.strip) rawLog
 
-        tile flex
-          . boxTitle (pure TextAlignment_Left) (pure def) (pure title)
-          . void
-          . scrollable
-            -- auto-scrolled to the bottom, so we follows new commands
-            def
-              { _scrollableConfig_startingPosition = ScrollPos_Bottom
-              , _scrollableConfig_scrollToBottom = pure $ Just ScrollToBottom_Maintain
-              }
-          . fmap (never,)
-          . void
-          . networkView
-          -- TODO slop! investigate an upstream fix for the hardcoded 10000 "that I have to come back to"
-          -- https://github.com/reflex-frp/reflex-vty/pull/107/changes/9b10bd4a104e7156fa0239759245a40030403378
-          $ allCommands <&> \cmds -> do
-            -- `flex` can't work here: `axis` divides its main-axis extent between
-            -- its children _before_ they run, so `flex` means "an equal share of
-            -- the parent" rather than "as tall as my content", and inside
-            -- `scrollable` that parent is a deliberately-huge 10000 rows
-            -- (`Reflex.Vty.Widget.Scroll.largeScrollHeight`) - hence a screenful
-            -- of blank lines per command, and a scroll bar whose thumb is one row
-            -- because `_scrollable_totalLines` is then ~10000 whatever the content.
-            -- Sizing to content can't go through the constraint solver at all:
-            -- heights are only knowable from the rendered images, i.e. as
-            -- `Behavior`s, while the layout tree is `Dynamic`. The upstream fix is
-            -- a content-sized (measure-then-stack) container - there's a prototype
-            -- (`flowV`) in the reflex-vty checkout.
-            -- We don't need it here, though: by the time we get here the log is
-            -- pure data, so we can just measure it ourselves and hand the solver a
-            -- fixed height. `grout` rather than `tile` because these rows aren't
-            -- focusable - with `tile`, Tab cycles through three entries per command.
-            -- TODO the next step, if this ever gets slow, is to stop asking the
-            -- layout system for anything at all: since we're measuring the content
-            -- anyway, we can render the whole log to one image - a `vertCat` of
-            -- `horizCat`s of `wrapTextImage` - and `tellImages` it straight off a
-            -- `Behavior`. That drops the `networkView` (which currently rebuilds
-            -- every row's layout node on every new command, when only the last row
-            -- ever changes) and the duplicated wrapping (`commandHeight` wraps the
-            -- text to measure it and then `richText` wraps it again to draw it).
-            -- Output is identical, including scroll-bar sizing; it's ~12x faster
-            -- at a few thousand commands, but that's not a size we hit yet, and
-            -- this version stays in the layout system's idiom.
-            let
-              -- The three columns of a command row: what was sent, and what came back.
-              commandColumns cmd =
-                map
-                  (T.decodeUtf8Lenient . ($ cmd))
-                  [displayCommand . _cmd_stdin, unLines . _cmd_stdout, unLines . _cmd_stderr]
-              -- How many rows a command will actually draw at total width `w`.
-              -- `wrapTextImage` is the very function `richText` uses, so this can't drift out
-              -- of agreement with what gets rendered.
-              commandHeight w =
-                maximum
-                  . (1 :)
-                  . zipWith
-                    (\colWidth -> Vty.imageHeight . wrapTextImage TextAlignment_Left colWidth Vty.defAttr)
-                    (evenWidths 3 w)
-                  . commandColumns
-              -- Split an extent between `n` columns the way `axis` splits it between `flex`
-              -- children: `w `div` n` each, with the first `w `mod` n` getting one extra.
-              evenWidths n w = [q + if i < r then 1 else 0 | i <- [0 .. n - 1]]
-               where
-                (q, r) = w `divMod` n
-            dw <- displayWidth
-            for_ cmds \(color, cmd) ->
-              grout (fixed $ flip commandHeight cmd <$> dw)
-                . row
-                $ for_ (commandColumns cmd) \t ->
-                  grout flex
-                    . richText
-                      (RichTextConfig $ pure $ Vty.defAttr `Vty.withForeColor` color)
-                    $ pure t
-        -- TODO check how this actually renders once I've finished all the grid layout changes
-        when opts.debug
-          . void
-          . tile flex
-          $ scrollableText def rawLog
-        pure (booted, exited, sessionGroup)
+          tile flex
+            . boxTitle (pure TextAlignment_Left) (pure def) (pure title)
+            . void
+            . scrollable
+              -- auto-scrolled to the bottom, so we follows new commands
+              def
+                { _scrollableConfig_startingPosition = ScrollPos_Bottom
+                , _scrollableConfig_scrollToBottom = pure $ Just ScrollToBottom_Maintain
+                }
+            . fmap (never,)
+            . void
+            . networkView
+            -- TODO slop! investigate an upstream fix for the hardcoded 10000 "that I have to come back to"
+            -- https://github.com/reflex-frp/reflex-vty/pull/107/changes/9b10bd4a104e7156fa0239759245a40030403378
+            $ allCommands <&> \cmds -> do
+              -- `flex` can't work here: `axis` divides its main-axis extent between
+              -- its children _before_ they run, so `flex` means "an equal share of
+              -- the parent" rather than "as tall as my content", and inside
+              -- `scrollable` that parent is a deliberately-huge 10000 rows
+              -- (`Reflex.Vty.Widget.Scroll.largeScrollHeight`) - hence a screenful
+              -- of blank lines per command, and a scroll bar whose thumb is one row
+              -- because `_scrollable_totalLines` is then ~10000 whatever the content.
+              -- Sizing to content can't go through the constraint solver at all:
+              -- heights are only knowable from the rendered images, i.e. as
+              -- `Behavior`s, while the layout tree is `Dynamic`. The upstream fix is
+              -- a content-sized (measure-then-stack) container - there's a prototype
+              -- (`flowV`) in the reflex-vty checkout.
+              -- We don't need it here, though: by the time we get here the log is
+              -- pure data, so we can just measure it ourselves and hand the solver a
+              -- fixed height. `grout` rather than `tile` because these rows aren't
+              -- focusable - with `tile`, Tab cycles through three entries per command.
+              -- TODO the next step, if this ever gets slow, is to stop asking the
+              -- layout system for anything at all: since we're measuring the content
+              -- anyway, we can render the whole log to one image - a `vertCat` of
+              -- `horizCat`s of `wrapTextImage` - and `tellImages` it straight off a
+              -- `Behavior`. That drops the `networkView` (which currently rebuilds
+              -- every row's layout node on every new command, when only the last row
+              -- ever changes) and the duplicated wrapping (`commandHeight` wraps the
+              -- text to measure it and then `richText` wraps it again to draw it).
+              -- Output is identical, including scroll-bar sizing; it's ~12x faster
+              -- at a few thousand commands, but that's not a size we hit yet, and
+              -- this version stays in the layout system's idiom.
+              let -- The three columns of a command row: what was sent, and what came back.
+                  commandColumns cmd =
+                    map
+                      (T.decodeUtf8Lenient . ($ cmd))
+                      [displayCommand . _cmd_stdin, unLines . _cmd_stdout, unLines . _cmd_stderr]
+                  -- How many rows a command will actually draw at total width `w`.
+                  -- `wrapTextImage` is the very function `richText` uses, so this can't drift out
+                  -- of agreement with what gets rendered.
+                  commandHeight w =
+                    maximum
+                      . (1 :)
+                      . zipWith
+                        (\colWidth -> Vty.imageHeight . wrapTextImage TextAlignment_Left colWidth Vty.defAttr)
+                        (evenWidths 3 w)
+                      . commandColumns
+                  -- Split an extent between `n` columns the way `axis` splits it between `flex`
+                  -- children: `w `div` n` each, with the first `w `mod` n` getting one extra.
+                  evenWidths n w = [q + if i < r then 1 else 0 | i <- [0 .. n - 1]]
+                    where
+                      (q, r) = w `divMod` n
+              dw <- displayWidth
+              for_ cmds \(color, cmd) ->
+                grout (fixed $ flip commandHeight cmd <$> dw)
+                  . row
+                  $ for_ (commandColumns cmd) \t ->
+                    grout flex
+                      . richText
+                        (RichTextConfig $ pure $ Vty.defAttr `Vty.withForeColor` color)
+                      $ pure t
+          -- TODO check how this actually renders once I've finished all the grid layout changes
+          when opts.debug
+            . void
+            . tile flex
+            $ scrollableText def rawLog
+          pure (booted, exited, sessionGroup)
     backend <-
       let expr =
             Char8.pack $
@@ -227,26 +225,26 @@ runTUI opts = mainWidget def $ initManager_ do
                 , "(Data.Text.pack " <> show backendReadyMarker <> ")"
                 , ")"
                 ]
-       in renderRepl
-            "Backend"
-            ( proc
-                "cabal"
-                [ "repl"
-                , "-fnative" -- as used by ob-repl etc. to stop `Setup.hs` from cross-compiling the frontend on every load
-                , "-frepl"
-                , "--enable-multi-repl"
-                , "common"
-                , "frontend"
-                , "lib:backend"
-                ]
-            )
-            (unsafeCommand expr)
-            -- TODO huh, why doesn't this work?
-            -- or the commented-out one for frontend either
-            -- I assumed it was a trailing newline or something, which was why I added `T.strip`
-            -- oh, it might be that stdout stuff arrives simultaneously with stderr and gets concat-ed
-            -- (== backendReadyMarker)
-            (backendReadyMarker `T.isInfixOf`)
+      in renderRepl
+           "Backend"
+           ( proc
+               "cabal"
+               [ "repl"
+               , "-fnative" -- as used by ob-repl etc. to stop `Setup.hs` from cross-compiling the frontend on every load
+               , "-frepl"
+               , "--enable-multi-repl"
+               , "common"
+               , "frontend"
+               , "lib:backend"
+               ]
+           )
+           (unsafeCommand expr)
+           -- TODO huh, why doesn't this work?
+           -- or the commented-out one for frontend either
+           -- I assumed it was a trailing newline or something, which was why I added `T.strip`
+           -- oh, it might be that stdout stuff arrives simultaneously with stderr and gets concat-ed
+           -- (== backendReadyMarker)
+           (backendReadyMarker `T.isInfixOf`)
     frontend <-
       renderRepl
         "Frontend"
