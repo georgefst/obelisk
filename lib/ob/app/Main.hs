@@ -133,7 +133,7 @@ runTUI opts = mainWidget def $ initManager_ do
               . mergeWith (<>)
               $ fmap (pure @[] . T.decodeUtf8Lenient) <$> [_process_stdout raw, _process_stderr raw]
 
-          booted <- firstTrue $ fmap (readyCmd . T.strip) rawLog
+          booted <- firstTrue $ any (readyCmd . T.strip) . drop 1 . reverse . T.splitOn "\n" <$> rawLog
 
           tile flex
             . boxTitle (pure TextAlignment_Left) (pure def) (pure title)
@@ -244,12 +244,7 @@ runTUI opts = mainWidget def $ initManager_ do
         (unsafeCommand $ Char8.pack "Main.reloadMain")
         -- TODO I have an unmerged GHC patch that allows setting a hook for this
         -- in the long run, that would be nicer than string matching on the output
-        -- TODO huh, why doesn't this work?
-        -- or the commented-out one for backend either
-        -- I assumed it was a trailing newline or something, which was why I added `T.strip`
-        -- oh, it might be that stdout stuff arrives simultaneously with stderr and gets concat-ed
-        -- (\t -> "Open" `T.isPrefixOf` t && "to boot ghci" `T.isSuffixOf` t)
-        (\t -> ("127.0.0.1:" <> T.show ghciBrowserPort) `T.isInfixOf` t)
+        (\t -> "Open" `T.isPrefixOf` t && "to boot ghci" `T.isSuffixOf` t)
     backend <-
       let expr =
             Char8.pack $
@@ -277,8 +272,7 @@ runTUI opts = mainWidget def $ initManager_ do
                ]
            )
            (unsafeCommand expr)
-           -- (== backendReadyMarker)
-           (backendReadyMarker `T.isInfixOf`)
+           (== backendReadyMarker)
     pure (frontend, backend)
 
   -- TODO we should grey everything out when backend has loaded but frontend `dyld.js` isn't there yet
