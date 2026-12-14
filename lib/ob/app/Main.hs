@@ -28,10 +28,12 @@ import Reflex.Process
 import Reflex.Process.GHCi
 import Reflex.Vty
 import System.Environment
+import System.Exit
 import System.FilePath
 import System.Info qualified as Info
 import System.Posix.Signals qualified as Sig
 import System.Process
+import Text.Read
 import Web.Browser
 
 -- TODO move to separate module?
@@ -41,6 +43,8 @@ import Web.Browser
 -- when we do that, we should also move this whole package to a new folder, not in `lib`
 data Opts = Opts
   { debug :: Bool
+  , backendPort :: Maybe PortNumber
+  , frontendPort :: Maybe PortNumber
   }
 cliParser :: OA.ParserInfo Opts
 cliParser =
@@ -55,13 +59,14 @@ cliParser =
           ( OA.long "debug"
               <> OA.help "Show raw GHCI output"
           )
-
--- TODO add to CLI, and maybe just default to picking arbitrary free ones
--- and catch when they're not available?
-backendPort :: PortNumber
-backendPort = 8000
-ghciBrowserPort :: PortNumber
-ghciBrowserPort = 8001
+        <*> (OA.optional . OA.option OA.auto)
+          ( OA.long "backend-port"
+              <> OA.metavar "PORT"
+          )
+        <*> (OA.optional . OA.option OA.auto)
+          ( OA.long "frontend-port"
+              <> OA.metavar "PORT"
+          )
 
 -- printed to backend's stdout to indicate server is ready
 -- this is arbitrary - all that matters is that we pass this same string for writer and reader
@@ -87,7 +92,7 @@ runTUI opts = mainWidget def $ initManager_ do
   baseEnv <- liftIO getEnvironment
 
   -- TODO move this in to a function with a record return type?
-  ((frontendBoot, frontendExit, frontendPid), (backendBoot, backendExit, backendPid)) <- do
+  (frontend, backend) <- do
     let renderRepl title ghciProc onLoad readyCmd = tile flex do
           Repl raw finished started exited <- do
             ghciWatchIgnoring
@@ -133,7 +138,7 @@ runTUI opts = mainWidget def $ initManager_ do
               . mergeWith (<>)
               $ fmap (pure @[] . T.decodeUtf8Lenient) <$> [_process_stdout raw, _process_stderr raw]
 
-          booted <- firstTrue $ any (readyCmd . T.strip) . drop 1 . reverse . T.splitOn "\n" <$> rawLog
+          booted <- firstJust $ asum . map (readyCmd . T.strip) . drop 1 . reverse . T.splitOn "\n" <$> rawLog
 
           tile flex
             . boxTitle (pure TextAlignment_Left) (pure def) (pure title)
@@ -212,7 +217,7 @@ runTUI opts = mainWidget def $ initManager_ do
             . tile flex
             $ scrollableText def rawLog
           pure (booted, exited, sessionGroup)
-    frontend <-
+    frontend@(frontendOrigin, _, _) <-
       renderRepl
         "Frontend"
         ( ( proc
@@ -237,15 +242,35 @@ runTUI opts = mainWidget def $ initManager_ do
                     -- TODO report that bug, or add a link to GitLab issue here if there already is one
                     <> [ ("GHCI_BROWSER", "1")
                        , ("GHCI_BROWSER_REDIRECT_WASI_CONSOLE", "1")
-                       , ("GHCI_BROWSER_PORT", show ghciBrowserPort)
                        ]
+                    <> foldMap (pure . ("GHCI_BROWSER_PORT",) . show) opts.frontendPort
             }
         )
         (unsafeCommand $ Char8.pack "Main.reloadMain")
         -- TODO I have an unmerged GHC patch that allows setting a hook for this
         -- in the long run, that would be nicer than string matching on the output
-        (\t -> "Open" `T.isPrefixOf` t && "to boot ghci" `T.isSuffixOf` t)
-    backend <-
+        ( \l -> do
+            rest <- T.stripPrefix "Open " l
+            let (origin, rest') = T.breakOn "/main.html" rest
+            guard $ "to boot ghci" `T.isSuffixOf` rest'
+            pure origin
+        )
+    -- the backend's page needs dyld's address, so unless its port is fixed, wait for the frontend to report it
+    dyldOriginKnown <- case opts.frontendPort of
+      -- dyld binds 127.0.0.1 unless `GHCI_BROWSER_HOST` says otherwise, and we don't set it
+      Just p -> (("http://127.0.0.1:" <> T.show p) <$) <$> getPostBuild
+      Nothing -> pure frontendOrigin
+    let waitingForDyld =
+          -- Never started, so nothing to wait for once the user asks to exit.
+          -- Not the frontend's exit: a frontend that fails before booting would then
+          -- take the whole TUI down with it, along with the error it printed.
+          (never, ExitSuccess <$ userExitRequested, Nothing)
+            <$ ( tile flex
+                   . boxTitle (pure TextAlignment_Left) (pure def) (pure "Backend")
+                   . richText (RichTextConfig $ pure Vty.defAttr)
+                   $ pure "Waiting for frontend port..."
+               )
+    backend <- networkHold waitingForDyld $ ffor dyldOriginKnown \dyldOrigin ->
       let expr =
             Char8.pack $
               unwords
@@ -253,8 +278,8 @@ runTUI opts = mainWidget def $ initManager_ do
                 -- at least minimise this by using `-XOverloadedStrings` and adding more specific function to backend
                 [ "Backend.runWith "
                 , "(Obelisk.Backend.ghciBackendConfig"
-                , show backendPort
-                , "(Data.Text.pack " <> show (localhost ghciBrowserPort) <> ")"
+                , maybe "0" show opts.backendPort
+                , "(Data.Text.pack " <> show dyldOrigin <> ")"
                 , "(Data.Text.pack " <> show backendReadyMarker <> ")"
                 , ")"
                 ]
@@ -272,15 +297,19 @@ runTUI opts = mainWidget def $ initManager_ do
                ]
            )
            (unsafeCommand expr)
-           (== backendReadyMarker)
+           (listToMaybe . T.words <=< T.stripPrefix (backendReadyMarker <> " "))
     pure (frontend, backend)
 
+  let backendBoot = switchDyn $ fmapMaybe (readMaybe . T.unpack) . fst3 <$> backend
+      backendExit = switchDyn $ snd3 <$> backend
+      maybeBackendPid = thd3 <$> backend
+      (frontendBoot, frontendExit, frontendPid) = frontend
   -- TODO we should grey everything out when backend has loaded but frontend `dyld.js` isn't there yet
   -- otherwise we can get some pretty weird behaviour, where the frontend is never properly initialised
   -- we should also maybe link to the GHC manual about about how the user shouldn't refresh the page
-  ready <- firstTrue =<< (zipDynWith (&&) <$> hasOccurred backendBoot <*> hasOccurred frontendBoot)
+  ready <- firstJust =<< (zipDynWith (<*) <$> firstOccurrence backendBoot <*> firstOccurrence frontendBoot)
   -- TODO add --no-open flag? some people tend not to want auto-opening
-  performEvent_ $ liftIO (void $ forkIO $ void $ openBrowser $ T.unpack $ localhost backendPort) <$ ready
+  performEvent_ $ liftIO . void . forkIO . void . openBrowser . T.unpack . localhost <$> ready
   replsExited <- firstTrue =<< (zipDynWith (&&) <$> hasOccurred frontendExit <*> hasOccurred backendExit)
   -- TODO 10s delay? I don't think we ever even need it, i.e. I've always seen clean exits
   -- actually, much better UX would be to indicate that it's been pressed once, and allow pressing again to force
@@ -294,7 +323,7 @@ runTUI opts = mainWidget def $ initManager_ do
   -- but that "usually the group has already gone", which is why have the no-op `handle @IOException`,
   -- and then there is nothing to signal
   performEvent_ $
-    replsExited <&> \() ->
+    tag (current maybeBackendPid) replsExited <&> \backendPid ->
       mapM_ (liftIO . handle @IOException mempty . Sig.signalProcessGroup Sig.sigKILL) $
         catMaybes [backendPid, frontendPid]
 
@@ -308,6 +337,16 @@ runTUI opts = mainWidget def $ initManager_ do
 localhost :: PortNumber -> Text
 localhost port = "http://localhost:" <> T.show port
 hasOccurred :: (Reflex t, MonadHold t m) => Event t a -> m (Dynamic t Bool)
-hasOccurred = holdDyn False . (True <$) <=< headE
+hasOccurred = fmap (fmap isJust) . firstOccurrence
+firstOccurrence :: (Reflex t, MonadHold t m) => Event t a -> m (Dynamic t (Maybe a))
+firstOccurrence = holdDyn Nothing . fmap Just <=< headE
 firstTrue :: (Reflex t, MonadHold t m) => Dynamic t Bool -> m (Event t ())
-firstTrue = headE . void . ffilter id . updated
+firstTrue = firstJust . fmap guard
+firstJust :: (Reflex t, MonadHold t m) => Dynamic t (Maybe a) -> m (Event t a)
+firstJust = headE . fmapMaybe id . updated
+fst3 :: (a, b, c) -> a
+fst3 (a, _, _) = a
+snd3 :: (a, b, c) -> b
+snd3 (_, b, _) = b
+thd3 :: (a, b, c) -> c
+thd3 (_, _, c) = c

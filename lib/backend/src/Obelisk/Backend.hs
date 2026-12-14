@@ -65,6 +65,7 @@ import Data.Map qualified as Map
 import Data.Text (Text)
 import Data.Text qualified as T
 import GHC.Generics (Generic)
+import Network.Socket (socketPort)
 import Obelisk.Asset.Serve.Snap (serveAsset)
 import Obelisk.ExecutableConfig.Lookup qualified as Lookup
 import Obelisk.Frontend
@@ -77,6 +78,7 @@ import Snap
   , Snap
   , commandLineConfig
   , defaultConfig
+  , getStartupSockets
   , getsRequest
   , httpServe
   , modifyResponse
@@ -156,7 +158,7 @@ defaultGhcjsWidgets =
 
 -- | Boot the page from a wasm GHCi browser-mode session instead of a compiled
 -- frontend: in place of @all.js@, import @main.js@ from the given dyld origin
--- (e.g. @http:\/\/127.0.0.1:8002@).
+-- (e.g. @http:\/\/127.0.0.1:41234@).
 --
 -- The point of serving the dev page from the backend rather than opening dyld's
 -- own @\/main.html@ is that the app then runs on its own origin, so
@@ -180,29 +182,39 @@ ghciBrowserWidgets dyldOrigin = GhcjsWidgets
 -- running in:
 --
 --   * the port is passed in rather than read from the command line, because
---     inside a repl 'System.Environment.getArgs' is GHCi's own argv;
+--     inside a repl 'System.Environment.getArgs' is GHCi's own argv. @0@ means
+--     any free port, chosen by the OS at bind time, so there is no window in
+--     which another process can take it;
 --   * the page boots from the wasm GHCi browser-mode session at @dyldOrigin@
 --     instead of from the compiled frontend (see 'ghciBrowserWidgets');
 --   * @readyMarker@ is printed to stdout right before Snap enters its request
 --     loop, via Snap's 'setStartupHook' -- the same seam Warp exposes as
---     @setBeforeMainLoop@. A repl has no way to hand back a value or run a
---     callback in the process that started it, so a caller watching this
---     session's own stdout (e.g. @ob@'s TUI) is the only channel available;
---     printing a caller-chosen marker there, instead of polling the port from
---     outside, lets it learn the instant the server is actually accepting
---     connections. The marker is the caller's to choose (and to watch for)
---     precisely because this module has no reason to know anything about how
---     or whether it gets used -- 'ob' is only one possible caller.
+--     @setBeforeMainLoop@ -- followed by a space and the port actually bound,
+--     which is how a caller that passed @0@ learns it. A repl has no way to
+--     hand back a value or run a callback in the process that started it, so
+--     a caller watching this session's own stdout (e.g. @ob@'s TUI) is the
+--     only channel available; printing a caller-chosen marker there, instead
+--     of polling the port from outside, lets it learn the instant the server
+--     is actually accepting connections. The marker is the caller's to choose
+--     (and to watch for) precisely because this module has no reason to know
+--     anything about how or whether it gets used -- 'ob' is only one possible
+--     caller.
 --
 -- The skeleton's @Backend.runWith@ is what applies this, so @ob@ evaluates
 --
--- > Backend.runWith (ghciBackendConfig 8000 "http://127.0.0.1:8002" "obelisk: backend ready")
+-- > Backend.runWith (ghciBackendConfig 0 "http://127.0.0.1:41234" "obelisk: backend ready")
 --
 -- and the application's own entry point carries no dev-only configuration.
 ghciBackendConfig :: Int -> Text -> Text -> BackendConfig frontendRoute -> BackendConfig frontendRoute
 ghciBackendConfig port dyldOrigin readyMarker cfg = cfg
   { _backendConfig_runSnap = runSnapWithConfig $
-      setStartupHook (\_ -> putStrLn (T.unpack readyMarker) >> hFlush stdout) $
+      setStartupHook
+        ( \info -> do
+            -- one socket, since the config only enables plain HTTP
+            ports <- traverse socketPort $ getStartupSockets info
+            putStrLn (unwords $ T.unpack readyMarker : map show ports)
+            hFlush stdout
+        ) $
       setPort port defaultConfig
   , _backendConfig_ghcjsWidgets = ghciBrowserWidgets dyldOrigin
   }
