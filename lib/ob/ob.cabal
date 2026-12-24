@@ -45,6 +45,7 @@ executable ob
         open-browser >= 0.5,
         optparse-applicative,
         ordered-containers,
+        pretty-simple,
         process,
         reflex,
         reflex-dom-core,
