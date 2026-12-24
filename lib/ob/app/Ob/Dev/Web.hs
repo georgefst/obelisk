@@ -1,6 +1,6 @@
 -- | A web UI for "Ob.Dev": an Obelisk backend, running the sessions, serving the page in "Ob.Web.Frontend", and
 -- talking to it over a websocket (see "Ob.Web.Protocol").
-module Ob.Dev.Web (WebConfig (..), web) where
+module Ob.Dev.Web (Config (..), run) where
 
 import Control.Concurrent
 import Control.Concurrent.Async
@@ -14,13 +14,15 @@ import Data.Foldable
 import Data.Functor
 import Data.Map (Map)
 import Data.Map qualified as Map
+import Data.Maybe
 import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text qualified as T
 import Network.Socket (socketPort)
 import Network.WebSockets qualified as WS
 import Network.WebSockets.Snap (runWebSocketsSnap)
-import Ob.Dev
+import Ob.Dev hiding (Config)
+import Ob.Dev qualified as Core
 import Ob.Web.Frontend (frontend)
 import Ob.Web.Protocol qualified as P
 import Ob.Web.Route
@@ -40,20 +42,21 @@ import System.IO
 import System.Posix.Signals (Handler (Catch), installHandler, sigINT)
 import Web.Browser (openBrowser)
 
-data WebConfig = WebConfig
-  { port :: Int
-  -- ^ For the page. 0 for any that's free.
+data Config = Config
+  { port :: Maybe Int
+  -- ^ For the page.
   , assets :: FilePath
   -- ^ The compiled frontend: @frontend.wasm@, its @all.js@ shim and the rest, as @build-frontend@ assembles them.
   }
+  deriving (Show)
 
-web :: Config -> WebConfig -> IO ()
-web cfg wc = do
+run :: Core.Config -> Config -> IO ()
+run cfg wc = do
   built <- doesFileExist $ wc.assets </> "frontend.wasm"
   unless built . die $
     "ob: no frontend.wasm in "
       <> wc.assets
-      <> ": build it with deps/obelisk/lib/ob/web/build-frontend, or say where it is with --web-assets"
+      <> ": build it with deps/obelisk/lib/ob/web/build-frontend, or say where it is with --assets"
   cwd <- getCurrentDirectory
   state <- newTVarIO $ P.applyUpdate (P.Update_Directory $ T.pack cwd) P.initialState
   updates <- newBroadcastTChanIO
@@ -98,7 +101,7 @@ changes :: (Reflex t, Ord k, Eq a) => Event t () -> Dynamic t (Map k a) -> Event
 changes pb dyn = leftmost [attachWith P.diffMap (current dyn) (updated dyn), fmap Just <$> tag (current dyn) pb]
 
 -- | The page, and the websocket.
-serve :: WebConfig -> TVar P.State -> TChan P.Update -> MVar (P.Request -> IO ()) -> IO ()
+serve :: Config -> TVar P.State -> TChan P.Update -> MVar (P.Request -> IO ()) -> IO ()
 serve wc state updates requests =
   runBackendWith
     BackendConfig
@@ -111,7 +114,7 @@ serve wc state updates requests =
       }
     Obelisk.Backend
       { _backend_routeEncoder = fullRouteEncoder
-      , _backend_run = \run -> run \case
+      , _backend_run = \run' -> run' \case
           BackendRoute_Missing :/ () -> modifyResponse $ setResponseCode 404
           BackendRoute_WebSocket :/ () -> runWebSocketsSnap $ connection state updates requests
       }
@@ -120,7 +123,7 @@ serve wc state updates requests =
     unprocessed = StaticAssets (wc.assets <.> "assets") wc.assets
     snapConfig :: Snap.Config Snap ()
     snapConfig =
-      Snap.setPort wc.port
+      Snap.setPort (fromMaybe 0 wc.port)
         -- The page can run any code, so it's for this machine alone.
         . Snap.setBind "127.0.0.1"
         . Snap.setAccessLog Snap.ConfigNoLog

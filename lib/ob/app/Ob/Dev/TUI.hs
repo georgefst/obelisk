@@ -1,5 +1,5 @@
 -- | A terminal UI for "Ob.Dev".
-module Ob.Dev.TUI (tui) where
+module Ob.Dev.TUI (run) where
 
 import Control.Monad
 import Control.Monad.Fix
@@ -64,8 +64,8 @@ data View
 nextView :: View -> View
 nextView v = if v == maxBound then minBound else succ v
 
-tui :: Config -> IO ()
-tui cfg = do
+run :: Config -> IO ()
+run cfg = do
   -- Once it's running, reflex-vty handles SIGINT, SIGTERM and SIGHUP itself, by shutting down just as it does when we
   -- ask it to, so whether we asked is the only way to tell that a signal ended it.
   finished <- newIORef False
