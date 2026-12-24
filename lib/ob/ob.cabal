@@ -5,9 +5,19 @@ version: 0.1.0.0
 executable ob
     main-is: Main.hs
     other-modules:
+        Ob.Cabal
+        Ob.Deploy
         Ob.Dev
         Ob.Dev.TUI
         Ob.Dev.Web
+        Ob.Files
+        Ob.Hoogle
+        Ob.Init
+        Ob.Process
+        Ob.Repl
+        Ob.Run
+        Ob.Wasm
+        Ob.Watch
     hs-source-dirs: app
     default-language: GHC2024
     default-extensions:
@@ -34,6 +44,7 @@ executable ob
         bytestring,
         containers,
         directory,
+        file-embed,
         filepath,
         fsnotify,
         network,

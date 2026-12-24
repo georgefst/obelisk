@@ -43,7 +43,7 @@ library
         text,
         time,
 
--- The page's code, built for wasm with `ob-wasm cabal build exe:ob-web-frontend`.
+-- The page's code, which `ob web` builds for wasm.
 executable ob-web-frontend
     import: common
     main-is: Main.hs

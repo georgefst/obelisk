@@ -63,7 +63,7 @@ let obeliskLib = import ./lib.nix {
     # An empty liblibdl.so for the wasm target. GHC's wasm dyld looks for one
     # while loading a .so; the contents are irrelevant. On the current toolchain
     # its absence is only a warning, so this may well be removable -- see the
-    # longer note in scripts/ob-wasm before deleting it.
+    # longer note in lib/ob/app/Ob/Wasm.hs before deleting it.
     wasmStubLibdl = pkgs.runCommand "wasm-stub-liblibdl"
       { nativeBuildInputs = [ pkgs.pkgsCross.wasi32.buildPackages.llvmPackages.clang ]; }
       ''
@@ -427,16 +427,14 @@ in {
         runtimeInputs = [ pkgs.git ];
         text = builtins.readFile ../scripts/ob-init;
       })
-      (pkgs.writeShellApplication {
-        name = "ob-wasm";
-        text = builtins.readFile ../scripts/ob-wasm;
-      })
+      # For `ob watch`, as ob-watch's runtimeInputs are its own.
+      pkgs.haskellPackages.ghcid
     ];
 
     shell.shellHook = ''
       export OBELISK_WASI_SHIM="${obeliskLib.wasi-shim}"
       export OBELISK_SKELETON="${obeliskLib.skeleton}"
-      # Read by scripts/ob-wasm. The wasm dynamic linker asks the host for
+      # Read by `ob` (lib/ob/app/Ob/Wasm.hs). The wasm dynamic linker asks the host for
       # liblibdl.so when loading a .so and fails the load without one; there is
       # nothing in it, it just has to exist.
       export OBELISK_WASM_LIBDL_DIR="${wasmStubLibdl}/lib"

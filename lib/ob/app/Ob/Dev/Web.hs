@@ -1,3 +1,5 @@
+{-# LANGUAGE TemplateHaskell #-}
+
 -- | A web UI for "Ob.Dev": an Obelisk backend, running the sessions, serving the page in "Ob.Web.Frontend", and
 -- talking to it over a websocket (see "Ob.Web.Protocol").
 module Ob.Dev.Web (Config (..), run) where
@@ -9,7 +11,10 @@ import Control.Exception
 import Control.Monad
 import Control.Monad.IO.Class
 import Data.Aeson qualified as Aeson
+import Data.ByteString (ByteString)
+import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as Char8
+import Data.FileEmbed (embedFile, makeRelativeToProject)
 import Data.Foldable
 import Data.Functor
 import Data.Map (Map)
@@ -23,6 +28,9 @@ import Network.WebSockets qualified as WS
 import Network.WebSockets.Snap (runWebSocketsSnap)
 import Ob.Dev hiding (Config)
 import Ob.Dev qualified as Core
+import Ob.Files
+import Ob.Process
+import Ob.Wasm qualified as Wasm
 import Ob.Web.Frontend (frontend)
 import Ob.Web.Protocol qualified as P
 import Ob.Web.Route
@@ -36,27 +44,25 @@ import Snap.Core (Snap, setResponseCode, modifyResponse)
 import Snap.Http.Server (httpServe)
 import Snap.Http.Server.Config qualified as Snap
 import System.Directory
+import System.Environment
 import System.Exit
 import System.FilePath
 import System.IO
 import System.Posix.Signals (Handler (Catch), installHandler, sigINT)
+import System.Process (proc)
 import Web.Browser (openBrowser)
 
 data Config = Config
   { port :: Maybe Int
   -- ^ For the page.
   , assets :: FilePath
-  -- ^ The compiled frontend: @frontend.wasm@, its @all.js@ shim and the rest, as @build-frontend@ assembles them.
+  -- ^ Where to assemble the compiled frontend: @frontend.wasm@, its @all.js@ shim and the rest.
   }
   deriving (Show)
 
 run :: Core.Config -> Config -> IO ()
 run cfg wc = do
-  built <- doesFileExist $ wc.assets </> "frontend.wasm"
-  unless built . die $
-    "ob: no frontend.wasm in "
-      <> wc.assets
-      <> ": build it with deps/obelisk/lib/ob/web/build-frontend, or say where it is with --assets"
+  buildFrontend wc.assets
   cwd <- getCurrentDirectory
   state <- newTVarIO $ P.applyUpdate (P.Update_Directory $ T.pack cwd) P.initialState
   updates <- newBroadcastTChanIO
@@ -91,6 +97,29 @@ run cfg wc = do
     publish P.Update_Done
     -- For the connections to send it.
     threadDelay 200_000
+
+-- | Build the page's frontend for wasm, and assemble it in the given directory as 'serve' serves it, much as
+-- "Obelisk.Setup.Frontend.Wasm" does an app's frontend, which it can't do for ours, as it hard-codes the package names.
+buildFrontend :: FilePath -> IO ()
+buildFrontend out = do
+  let cabal c = Wasm.process ["cabal", c, "--builddir=dist-wasm", "exe:ob-web-frontend"]
+  call =<< cabal "build"
+  bin <- capture =<< cabal "list-bin"
+  createDirectoryIfMissing True out
+  copy bin $ out </> "frontend.wasm"
+  libdir <- capture =<< Wasm.process ["ghc", "--print-libdir"]
+  call $ proc "node" [libdir </> "post-link.mjs", "-i", bin, "-o", out </> "ghc_wasm_jsffi.js"]
+  BS.writeFile (out </> "all.js") shim
+  wasiShim <- (</> "dist") <$> getEnv "OBELISK_WASI_SHIM"
+  js <- filter ((== ".js") . takeExtension) <$> listDirectory wasiShim
+  for_ js \f -> copy (wasiShim </> f) $ out </> if f == "index.js" then "wasi-shim.js" else f
+  where
+    -- Writable, so the next build can replace them, though they come from the nix store.
+    copy from to = copyFile from to *> makeWritable to
+
+-- | The script that loads the frontend, shared with "Obelisk.Setup.Frontend.Wasm" and the nix build of an app's.
+shim :: ByteString
+shim = $(makeRelativeToProject "../setup/data/shim.js" >>= embedFile)
 
 -- | A value, as of the given event and every change.
 values :: Reflex t => Event t () -> Dynamic t a -> Event t a

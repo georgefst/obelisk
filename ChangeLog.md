@@ -33,10 +33,13 @@ This project's release branch is `master`. This log is written from the perspect
 * GHCi TUI prototype...
 * `ob web` shows `ob`'s UI in a web page rather than the terminal: an Obelisk
   app whose backend is `ob` itself, running the GHCi sessions, and whose wasm
-  frontend (`lib/ob/web`) only shows what it's sent over a websocket. Build the
-  frontend with `lib/ob/web/build-frontend` first; `--assets` says where it is,
-  if not in `dist-wasm/ob-web-frontend.jsexe`, and `--port` where to serve the
-  page.
+  frontend (`lib/ob/web`) only shows what it's sent over a websocket. `ob web`
+  builds that frontend itself, into `--assets` (default
+  `dist-wasm/ob-web-frontend.jsexe`); `--port` says where to serve the page.
+* `ob run`, `ob repl`, `ob watch`, `ob hoogle`, `ob deploy` and `ob init` do
+  what the `ob-run`, `ob-repl`, `ob-watch`, `ob-hoogle`, `ob-deploy` and
+  `ob-init` scripts do, which remain for now. The dev shell now carries `ghcid`
+  on `PATH`, for `ob watch`.
 * `Obelisk.Frontend.runFrontendReplacing`: `runFrontend` for a page that may
   already be running the app, which is what a reload in an interactive wasm GHCi
   session amounts to -- the session lives in the page, so the page is never
@@ -61,11 +64,10 @@ This project's release branch is `master`. This log is written from the perspect
 * `Obelisk.Ghci`: how an app run from a GHCi session reports to whatever drives
   the session (`ob`), on stdout under a caller-chosen marker: ready, with
   details such as a port, or failed, with the exception.
-* `scripts/ob-wasm` runs a command against the wasm cross toolchain, with the
-  stub `liblibdl.so` its dynamic linker requires and a separate `--builddir` so
-  that a wasm and a native `cabal` can run at the same time. The dev shell also
-  now carries the `ws` npm package on `NODE_PATH`, which GHCi's browser mode
-  needs.
+* `ob` runs its wasm commands with the stub `liblibdl.so` the toolchain's
+  dynamic linker requires, and a separate `--builddir`, so that a wasm and a
+  native `cabal` can run at the same time. The dev shell also now carries the
+  `ws` npm package on `NODE_PATH`, which GHCi's browser mode needs.
 
 ## v2.0.0.0 - 2026-10-10
 

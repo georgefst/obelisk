@@ -38,10 +38,11 @@ import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as T
 import Network.Socket (PortNumber)
+import Ob.Cabal
+import Ob.Wasm qualified as Wasm
 import Reflex
 import Reflex.Network (networkHold)
 import Reflex.Process.GHCi
-import System.Environment
 import System.Exit
 import System.FilePath
 import System.Process
@@ -176,9 +177,24 @@ type MonadDev t m =
 
 dev :: MonadDev t m => ProcessGroups -> Config -> Input t -> m (Dev t)
 dev groups cfg inp = do
-  -- `env` in `CreateProcess` _replaces_ the child's environment rather than extending it,
-  -- so our own has to be threaded through explicitly or the child loses `PATH`, `NODE_PATH` etc.
-  baseEnv <- liftIO getEnvironment
+  frontendProc <-
+    liftIO $
+      Wasm.process
+        ( [ "cabal"
+          , "repl"
+          , "-fghci-old"
+          , "-frepl"
+          , "--enable-multi-repl"
+          , diagnosticsAsJson
+          , "common"
+          , "frontend"
+          ]
+            -- As `ob repl`, `ob run` and `ob watch` pass, overriding any optimisation the project asks for. GHCi
+            -- ignores that anyway, but says so with -Winconsistent-flags, once per package, in plain text even with
+            -- -fdiagnostics-as-json, so that it only ever shows up in the raw output. Already reconfiguring for
+            -- 'diagnosticsAsJson', so these cost no extra rebuild.
+            <> devOptions
+        )
   quitCount <- count inp.quit
   let shutdown = () <$ ffilter (== (1 :: Int)) (updated quitCount)
       kill = () <$ ffilter (== 2) (updated quitCount)
@@ -188,31 +204,18 @@ dev groups cfg inp = do
       groups
       inp.reload
       shutdown
-      ( ( proc
-            "ob-wasm"
-            ( [ "cabal"
-              , "repl"
-              , "-fghci-old"
-              , "-frepl"
-              , "--enable-multi-repl"
-              , diagnosticsAsJson
-              , "common"
-              , "frontend"
-              ]
-                <> devOptions
-            )
-        )
-          { env =
-              Just $
-                baseEnv
-                  -- passing these to `cabal` via `--repl-options` doesn't work with `--enable-multi-repl`
-                  -- https://github.com/haskell/cabal/issues/8842
-                  <> [ ("GHCI_BROWSER", "1")
-                     , ("GHCI_BROWSER_REDIRECT_WASI_CONSOLE", "1")
-                     ]
-                  <> foldMap (pure . ("GHCI_BROWSER_PORT",) . show) cfg.frontendPort
-          }
-      )
+      frontendProc
+        { env =
+            frontendProc.env
+              -- passing these to `cabal` via `--repl-options` doesn't work with `--enable-multi-repl`
+              -- https://github.com/haskell/cabal/issues/8842
+              <&> ( <>
+                      [ ("GHCI_BROWSER", "1")
+                      , ("GHCI_BROWSER_REDIRECT_WASI_CONSOLE", "1")
+                      ]
+                        <> foldMap (pure . ("GHCI_BROWSER_PORT",) . show) cfg.frontendPort
+                  )
+        }
       (pure . unsafeCommand . T.encodeUtf8 $ "Obelisk.Ghci.reportReturn " <> textLiteral reportMarker <> " Main.reloadMain")
       -- It runs in the page, so it's up once it returns.
       (const Nothing)
@@ -333,23 +336,8 @@ dev groups cfg inp = do
       }
   where
     -- A change of options as far as cabal is concerned, so alternating between `ob` and anything building the same
-    -- packages without it (`ob-run`, HLS) reconfigures, and so rebuilds, them each time.
+    -- packages without it (`ob run`, HLS) reconfigures, and so rebuilds, them each time.
     diagnosticsAsJson = "--ghc-options=-fdiagnostics-as-json"
-    -- Those `ob-repl`, `ob-run` and `ob-watch` pass as DEV_GHC_OPTIONS, overriding any optimisation the project asks for.
-    -- GHCi ignores that anyway, but says so with -Winconsistent-flags, once per package, in plain text even with
-    -- -fdiagnostics-as-json, so that it only ever shows up in the raw output. Already reconfiguring for
-    -- 'diagnosticsAsJson', so these cost no extra rebuild.
-    devOptions =
-      "-O0"
-        : map
-          ("--ghc-options=" <>)
-          [ "-O0"
-          , "-fno-specialise"
-          , "-fno-expose-all-unfoldings"
-          , "-fno-specialise-aggressively"
-          , "-fno-late-specialise"
-          , "-fno-cross-module-specialise"
-          ]
     tagged c ds = Map.fromList [(d, Set.singleton c) | d <- concat $ Map.elems ds]
 
 -- | A line saying where dyld is: @Open http://127.0.0.1:44895/main.html or import … to boot ghci@
